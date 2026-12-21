@@ -1,0 +1,65 @@
+name: Weekly HIV drugs digest
+
+on:
+  schedule:
+    # Mondays at 11:00 UTC (08:00 BRT)
+    - cron: '0 11 * * 1'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Trailing lookback window in days'
+        required: false
+        default: '7'
+
+permissions:
+  contents: write
+
+jobs:
+  compile-and-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install site build dependency
+        run: pip install markdown
+
+      - name: Generate weekly HIV drugs digest
+        id: generate
+        run: |
+          DAYS="${{ inputs.days || 7 }}"
+          python3 scripts/generate_weekly_digest.py --days "${DAYS}" --out-dir .
+          TODAY=$(date -u +%Y-%m-%d)
+          DIGEST_FILE="${TODAY}_HIV-Drugs-Weekly-Digest.md"
+          if [ -f "${DIGEST_FILE}" ]; then
+            echo "digest_file=${DIGEST_FILE}" >> "$GITHUB_OUTPUT"
+            echo "created=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "created=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate digest schema, identifiers, and style
+        if: steps.generate.outputs.created == 'true'
+        run: python3 scripts/validate_digest.py "${{ steps.generate.outputs.digest_file }}"
+
+      - name: Smoke-test GitHub Pages site build
+        if: steps.generate.outputs.created == 'true'
+        run: python3 scripts/build_site.py
+
+      - name: Commit and push directly to main
+        if: steps.generate.outputs.created == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${{ steps.generate.outputs.digest_file }}"
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "Add weekly HIV drugs digest (${{ steps.generate.outputs.digest_file }}) [Fully automated]"
+          git push origin main
